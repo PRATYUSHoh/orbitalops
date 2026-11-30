@@ -24,43 +24,44 @@ OrbitalOps is designed as an **event-driven, multi-container** system. In local 
 
 ```mermaid
 flowchart TD
-    subgraph Ingestion ["Ingestion Tier (app:3001)"]
-        Client["Satellite / Benchmark Client"] -->|HTTP POST /api/telemetry| Express["Express API"]
-        Express -->|100ms Window| Dedup{"Deduplication Check"}
-        Dedup -->|Duplicate| Ret200["200 OK (Ignored)"]
+    subgraph Ingestion["Ingestion Tier - app:3001"]
+        Client["Satellite / Benchmark Client"] --> Express["Express API"]
+        Express --> Dedup{"100ms Deduplication"}
+        Dedup -->|Duplicate| Ret200["200 OK - Ignored"]
         Dedup -->|New Event| DBInit["Postgres: Insert Event & Pending Job"]
-        DBInit -->|Enqueue Job| BullMQPusher["BullMQ Producer"]
+        DBInit --> BullMQPusher["BullMQ Producer"]
     end
 
-    subgraph Broker ["Message Broker & State Tier"]
-        BullMQPusher -->|Job Push| RedisQueue[("Redis: telemetry-queue")]
-        Worker -->|Cross-Process Pub/Sub| RedisPubSub[("Redis Pub/Sub Channel")]
+    subgraph Broker["Message Broker & State Tier"]
+        RedisQueue[("Redis: telemetry-queue")]
+        RedisPubSub[("Redis Pub/Sub Channel")]
     end
 
-    subgraph Processing ["Worker Tier (worker:3002)"]
-        RedisQueue -->|Pull Concurrent Batch| Worker["BullMQ Telemetry Worker"]
-        Worker --> AnomalyCheck{"Rule-Based Thresholds"}
+    subgraph Processing["Worker Tier - worker:3002"]
+        Worker["BullMQ Telemetry Worker"] --> AnomalyCheck{"Rule-Based Thresholds"}
         AnomalyCheck -->|Anomaly Detected| AlertTable[("Postgres: alerts table")]
-        AnomalyCheck -->|Healthy / Processed| JobDone[("Postgres: jobs status='done'")]
-        
+        AnomalyCheck -->|Healthy| JobDone[("Postgres: jobs done")]
+
         Worker -->|Transient Failure| RetryLogic{"Attempt <= 3?"}
-        RetryLogic -->|Yes| Backoff["Exponential Backoff (1s, 2s, 4s)"]
-        Backoff -->|Re-queue| RedisQueue
-        RetryLogic -->|No (Poison Pill)| DLQ[("Dead-Letter Queue (DLQ)")]
-        
-        Worker -->|Broadcast Result| RedisPubSub
+        RetryLogic -->|Yes| Backoff["Exponential Backoff: 1s, 2s, 4s"]
+        RetryLogic -->|"No - Poison Pill"| DLQ[("Dead-Letter Queue - DLQ")]
     end
 
-    subgraph RealTime ["Real-Time Visualization Tier"]
-        RedisPubSub -->|Subscribe| SocketServer["Socket.io Server (app)"]
-        SocketServer -->|WebSocket Stream| ThreeGlobe["Three.js 3D Mission Control HUD"]
+    subgraph RealTime["Real-Time Visualization Tier"]
+        SocketServer["Socket.io Server - app"] --> ThreeGlobe["Three.js 3D Mission Control HUD"]
     end
 
-    subgraph Observability ["Observability Tier"]
-        Express -->|/metrics :3001| PrometheusScraper["Prometheus (9090)"]
-        Worker -->|/metrics :3002| PrometheusScraper
-        PrometheusScraper -->|PromQL| GrafanaDash["Grafana Dashboard (:3000)"]
+    subgraph Observability["Observability Tier"]
+        PrometheusScraper["Prometheus :9090"] -->|PromQL| GrafanaDash["Grafana Dashboard :3000"]
     end
+
+    BullMQPusher -->|Job Push| RedisQueue
+    RedisQueue -->|Pull Concurrent Batch| Worker
+    Backoff -->|Re-queue| RedisQueue
+    Worker -->|Publish Result| RedisPubSub
+    RedisPubSub -->|Subscribe| SocketServer
+    Express -->|"/metrics :3001"| PrometheusScraper
+    Worker -->|"/metrics :3002"| PrometheusScraper
 ```
 
 ### Multi-Container Process Isolation Decisions
